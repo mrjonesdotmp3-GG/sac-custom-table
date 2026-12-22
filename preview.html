@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SAC Custom Flat Table — Phase 2 Prototype</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 20px;
+        font-family: "Segoe UI", Arial, sans-serif;
+        background: #eef2f6;
+        color: #1d2d3e;
+      }
+
+      .header-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+
+      h1 {
+        margin: 0 0 4px;
+        font-size: 20px;
+      }
+
+      .subtitle {
+        margin: 0;
+        font-size: 13px;
+        color: #556b82;
+      }
+
+      .header-actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      .btn {
+        padding: 7px 12px;
+        border: 1px solid #bcc5ce;
+        border-radius: 5px;
+        background: #ffffff;
+        color: #1d2d3e;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .btn:hover {
+        background: #ebf3fb;
+        border-color: #0a6ed1;
+      }
+
+      .btn.primary {
+        background: #0a6ed1;
+        border-color: #0a6ed1;
+        color: #ffffff;
+      }
+
+      .btn.primary:hover {
+        background: #0854a0;
+      }
+
+      .workspace {
+        display: grid;
+        grid-template-columns: 1fr 330px;
+        gap: 16px;
+        align-items: start;
+      }
+
+      .workspace.runtime-only {
+        grid-template-columns: 1fr;
+      }
+
+      .workspace.runtime-only .designer-panel {
+        display: none;
+      }
+
+      .canvas {
+        height: 580px;
+      }
+
+      .designer-panel {
+        background: #ffffff;
+        border: 1px solid #d9dee4;
+        border-radius: 6px;
+        overflow: hidden;
+        max-height: 580px;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .designer-header {
+        padding: 10px 12px;
+        background: #1d2d3e;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+      }
+
+      .designer-body {
+        overflow-y: auto;
+        flex: 1;
+      }
+
+      .event-log {
+        margin-top: 12px;
+        padding: 10px 14px;
+        background: #1d2d3e;
+        color: #e6edf5;
+        border-radius: 6px;
+        font-family: Consolas, monospace;
+        font-size: 12px;
+        min-height: 20px;
+      }
+
+      @media (max-width: 980px) {
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+        .designer-panel {
+          max-height: none;
+        }
+      }
+    </style>
+    <script src="https://unpkg.com/tabulator-tables@6.3.1/dist/js/tabulator.min.js"></script>
+    <script src="./main.js"></script>
+    <script src="./styling.js"></script>
+  </head>
+  <body>
+    <div class="header-bar">
+      <div>
+        <h1>SAC Custom Flat Table — Phase 2 Prototype</h1>
+        <p class="subtitle">
+          Simulated <strong>SAP Datasphere &rarr; SAC</strong> binding with live <strong>Story Designer</strong> panel (hidden in Runtime Mode).
+        </p>
+      </div>
+      <div class="header-actions">
+        <button class="btn" id="btn-reload" type="button">Simulate Data Refresh</button>
+        <button class="btn primary" id="btn-mode" type="button">Preview Runtime View</button>
+      </div>
+    </div>
+
+    <div class="workspace" id="workspace">
+      <div>
+        <div class="canvas">
+          <sac-custom-table id="table"></sac-custom-table>
+        </div>
+        <div class="event-log" id="event-log">
+          Click any row to inspect the onRowClick event payload...
+        </div>
+      </div>
+
+      <aside class="designer-panel">
+        <div class="designer-header">STORY DESIGNER PANEL (Edit Mode Only)</div>
+        <div class="designer-body">
+          <sac-custom-table-styling id="styling"></sac-custom-table-styling>
+        </div>
+      </aside>
+    </div>
+
+    <script>
+      function buildMockBinding() {
+        const sampleRows = [
+          ["North America", "Enterprise", "Cloud ERP", 1420000, 1280000, 310000, 38, "Pass"],
+          ["North America", "Mid-Market", "Analytics Pro", 640000, 610000, 145000, 52, "Pass"],
+          ["North America", "SMB", "Data Sync", 210000, 195000, 28000, 84, "Review"],
+          ["EMEA", "Enterprise", "Cloud ERP", 1180000, 1250000, 220000, 29, "Fail"],
+          ["EMEA", "Mid-Market", "Analytics Pro", 590000, 560000, 98000, 47, "Pass"],
+          ["EMEA", "SMB", "Data Sync", 185000, 200000, -32000, 63, "Fail"],
+          ["APAC", "Enterprise", "Cloud ERP", 980000, 910000, 190000, 24, "Pass"],
+          ["APAC", "Mid-Market", "Analytics Pro", 470000, 490000, 54000, 41, "Review"],
+          ["APAC", "SMB", "Data Sync", 160000, 150000, -18500, 70, "Fail"],
+          ["LATAM", "Enterprise", "Cloud ERP", 540000, 500000, 88000, 14, "Pass"],
+          ["LATAM", "Mid-Market", "Analytics Pro", 310000, 300000, 41000, 26, "Pass"],
+          ["LATAM", "SMB", "Data Sync", 125000, 130000, -9500, 49, "Review"]
+        ];
+
+        const fmtCurrency = (v) =>
+          (v < 0 ? "-$" : "$") +
+          Math.abs(Number(v)).toLocaleString("en-US", { maximumFractionDigits: 0 });
+
+        return {
+          state: "success",
+          metadata: {
+            feeds: {
+              dimensions: {
+                values: ["dimensions_0", "dimensions_1", "dimensions_2", "dimensions_3"],
+                type: "dimension"
+              },
+              measures: {
+                values: ["measures_0", "measures_1", "measures_2", "measures_3"],
+                type: "mainStructureMember"
+              }
+            },
+            dimensions: {
+              dimensions_0: { id: "REGION", description: "Region" },
+              dimensions_1: { id: "SEGMENT", description: "Segment" },
+              dimensions_2: { id: "PRODUCT", description: "Product" },
+              dimensions_3: { id: "STATUS", description: "Status" }
+            },
+            mainStructureMembers: {
+              measures_0: { id: "REVENUE", label: "Actual Revenue" },
+              measures_1: { id: "TARGET", label: "Plan Revenue" },
+              measures_2: { id: "PROFIT", label: "Net Margin" },
+              measures_3: { id: "CUSTOMERS", label: "Customers" }
+            }
+          },
+          data: sampleRows.map(
+            ([region, segment, product, actual, target, profit, customers, status]) => ({
+              dimensions_0: { id: region, label: region },
+              dimensions_1: { id: segment, label: segment },
+              dimensions_2: { id: product, label: product },
+              dimensions_3: { id: status, label: status },
+              measures_0: { raw: actual, formatted: fmtCurrency(actual), unit: "USD" },
+              measures_1: { raw: target, formatted: fmtCurrency(target), unit: "USD" },
+              measures_2: { raw: profit, formatted: fmtCurrency(profit), unit: "USD" },
+              measures_3: { raw: customers, formatted: String(customers) }
+            })
+          )
+        };
+      }
+
+      // Prototype showcase config demonstrating all Phase 2 capabilities together
+      const INITIAL_COLUMN_CONFIG = {
+        REGION: {
+          bold: true,
+          frozen: true,
+          minWidth: 120
+        },
+        REVENUE: {
+          minWidth: 210,
+          format: { type: "currency", currency: "USD", compact: true, decimals: 2 },
+          agg: "sum",
+          bar: { enabled: true, color: "#0a6ed1" },
+          variance: { compareTo: "TARGET", mode: "pct", display: "inline", invert: false }
+        },
+        TARGET: {
+          minWidth: 110,
+          color: "#556b82",
+          format: { type: "currency", currency: "USD", compact: true, decimals: 2 },
+          agg: "sum"
+        },
+        PROFIT: {
+          minWidth: 140,
+          format: { type: "currency", currency: "USD", compact: true, decimals: 1 },
+          agg: "sum",
+          bar: { enabled: true, color: "#107e3e", negativeColor: "#bb0000" },
+          rules: [
+            { op: "lt", value: 0, color: "#bb0000", bold: true, icon: "▼" },
+            { op: "gte", value: 150000, color: "#107e3e", bold: true, icon: "▲" }
+          ]
+        },
+        CUSTOMERS: {
+          minWidth: 100,
+          format: { type: "number", decimals: 0 },
+          agg: "avg",
+          colorScale: {
+            minColor: "#fef7e0",
+            midColor: "#e6f4ea",
+            maxColor: "#a8dab5"
+          }
+        }
+      };
+
+      // Table-wide rules (new): check a dimension or measure, color a cell / columns / whole row.
+      // First match wins per cell, so the broad "Fail" row rule comes first.
+      const INITIAL_TABLE_RULES = [
+        {
+          name: "Failed rows",
+          when: { field: "STATUS", op: "eq", value: "Fail" },
+          applyTo: { scope: "row" },
+          style: { bg: "#fde8e8", color: "#8a0000" }
+        },
+        {
+          name: "Actual below plan",
+          when: { field: "REVENUE", op: "lt", compareTo: "TARGET" },
+          applyTo: { scope: "cell" },
+          style: { bg: "#fff3cd", color: "#7a5200", icon: "⚠" }
+        },
+        {
+          name: "Negative margin flags the product name",
+          when: { field: "PROFIT", op: "lt", value: 0 },
+          applyTo: { scope: "columns", columns: ["PRODUCT"] },
+          style: { color: "#bb0000", bold: true }
+        }
+      ];
+
+      // Row groups (new). Grouping starts OFF so the table looks the same as before:
+      // in the Designer panel open "Row Groups & Calculated Rows" and pick Region under
+      // "Group by". These two demo calculated rows are already set up and will appear.
+      const INITIAL_ROW_GROUPS = {
+        calcRows: [
+          { label: "NA less EMEA", formula: "[North America] - [EMEA]", after: "EMEA" },
+          {
+            label: "APAC as % of NA",
+            formula: "[APAC] / [North America]",
+            after: "APAC",
+            format: { type: "percent", decimals: 1, scale: "ratio" },
+            style: { bg: "#fff3cd", italic: true }
+          }
+        ]
+      };
+
+      const INITIAL_TABLE_STYLE = {
+        fontFamily: '"72", "Segoe UI", Arial, sans-serif',
+        fontSize: 13,
+        density: "normal",
+        borderStyle: "all",
+        borderColor: "#d9dee4",
+        headerBg: "#eff2f5",
+        headerColor: "#1d2d3e",
+        wrapText: false,
+        negativeStyle: "minus"
+      };
+
+      const tableEl = document.getElementById("table");
+      const stylingEl = document.getElementById("styling");
+      const logEl = document.getElementById("event-log");
+      const workspaceEl = document.getElementById("workspace");
+      const modeBtn = document.getElementById("btn-mode");
+
+      function pushUpdate(props) {
+        tableEl.onCustomWidgetBeforeUpdate(props);
+        Object.keys(props).forEach((key) => {
+          tableEl[key] = props[key];
+        });
+        tableEl.onCustomWidgetAfterUpdate(props);
+      }
+
+      const initialProps = {
+        myDataBinding: buildMockBinding(),
+        pageSize: 10,
+        showSearch: true,
+        showExport: true,
+        stripedRows: true,
+        totalsPosition: "bottom",
+        tableStyle: JSON.stringify(INITIAL_TABLE_STYLE),
+        columnConfig: JSON.stringify(INITIAL_COLUMN_CONFIG),
+        tableRules: JSON.stringify(INITIAL_TABLE_RULES),
+        rowGroups: JSON.stringify(INITIAL_ROW_GROUPS)
+      };
+
+      // Extract column metadata so the Story Designer dropdown shows friendly labels.
+      function extractColumns(binding) {
+        const meta = (binding && binding.metadata) || {};
+        const feeds = meta.feeds || {};
+        const dims = (feeds.dimensions && feeds.dimensions.values) || [];
+        const meas = (feeds.measures && feeds.measures.values) || [];
+        const dimMeta = meta.dimensions || {};
+        const measMeta = meta.mainStructureMembers || {};
+        const cols = [];
+
+        dims.forEach((key) => {
+          const info = dimMeta[key] || {};
+          cols.push({
+            id: info.id || key,
+            label: info.description || info.label || key,
+            type: "dimension"
+          });
+        });
+
+        meas.forEach((key) => {
+          const info = measMeta[key] || {};
+          cols.push({
+            id: info.id || key,
+            label: info.label || info.description || key,
+            type: "measure"
+          });
+        });
+
+        return cols;
+      }
+
+      // Sync Story Designer panel with initial state
+      stylingEl.availableColumns = extractColumns(initialProps.myDataBinding);
+      stylingEl.pageSize = initialProps.pageSize;
+      stylingEl.showSearch = initialProps.showSearch;
+      stylingEl.showExport = initialProps.showExport;
+      stylingEl.stripedRows = initialProps.stripedRows;
+      stylingEl.totalsPosition = initialProps.totalsPosition;
+      stylingEl.tableStyle = initialProps.tableStyle;
+      stylingEl.columnConfig = initialProps.columnConfig;
+      stylingEl.tableRules = initialProps.tableRules;
+      stylingEl.rowGroups = initialProps.rowGroups;
+
+      // Render table
+      pushUpdate(initialProps);
+
+      // Connect real Story Designer `propertiesChanged` event -> table
+      stylingEl.addEventListener("propertiesChanged", (e) => {
+        pushUpdate(e.detail.properties);
+        logEl.textContent =
+          "Designer updated: " + Object.keys(e.detail.properties).join(", ");
+      });
+
+      document.getElementById("btn-reload").addEventListener("click", () => {
+        const fresh = buildMockBinding();
+        stylingEl.availableColumns = extractColumns(fresh);
+        pushUpdate({ myDataBinding: fresh });
+        logEl.textContent =
+          "Simulated SAC data refresh at " + new Date().toLocaleTimeString();
+      });
+
+      modeBtn.addEventListener("click", () => {
+        const isRuntime = workspaceEl.classList.toggle("runtime-only");
+        modeBtn.textContent = isRuntime ? "Show Designer Panel" : "Preview Runtime View";
+        setTimeout(() => tableEl.onCustomWidgetResize(), 50);
+      });
+
+      tableEl.addEventListener("onRowClick", (e) => {
+        const d = e.detail;
+        logEl.textContent = `onRowClick -> ${d.dimensions_0} | ${d.dimensions_1} | ${d.dimensions_2} | Actual: ${d.measures_0__formatted} | Margin: ${d.measures_2__formatted}`;
+      });
+    </script>
+  </body>
+</html>
