@@ -2399,3 +2399,4 @@
 
   customElements.define("sac-custom-table", SacCustomTable);
 })();
+
