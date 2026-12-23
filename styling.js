@@ -815,6 +815,20 @@
       </div>
     </details>
 
+    <!-- 4c. Sorting -->
+    <details class="section" open>
+      <summary>Sorting</summary>
+      <div class="section-body">
+        <p class="muted" style="margin:0 0 8px;">
+          Sort levels run top to bottom: the first is the main sort, the next ones break ties.
+          A dimension can use a custom order (e.g. Pass, Review, Fail). Blanks always go last.
+          Clicking a column header still re-sorts the table on screen.
+        </p>
+        <div id="sortLevelsList"></div>
+        <button type="button" class="btn primary" id="btnAddSortLevel">+ Add Sort Level</button>
+      </div>
+    </details>
+
     <!-- 5. Advanced JSON -->
     <details class="section">
       <summary>Advanced (Raw JSON)</summary>
@@ -840,6 +854,13 @@
         <div class="btn-row">
           <button type="button" class="btn primary" id="applyGroupsBtn">Apply JSON</button>
           <span class="status" id="groupsStatus">Ready</span>
+        </div>
+
+        <p class="muted" style="margin:12px 0 6px;">Sort levels.</p>
+        <textarea id="sortLevelsJson" spellcheck="false">[]</textarea>
+        <div class="btn-row">
+          <button type="button" class="btn primary" id="applySortBtn">Apply JSON</button>
+          <span class="status" id="sortStatus">Ready</span>
         </div>
       </div>
     </details>
@@ -924,13 +945,20 @@
         btnAddCalcRow: id("btnAddCalcRow"),
         rowGroupsJson: id("rowGroupsJson"),
         applyGroupsBtn: id("applyGroupsBtn"),
-        groupsStatus: id("groupsStatus")
+        groupsStatus: id("groupsStatus"),
+        sortLevelsList: id("sortLevelsList"),
+        btnAddSortLevel: id("btnAddSortLevel"),
+        sortLevelsJson: id("sortLevelsJson"),
+        applySortBtn: id("applySortBtn"),
+        sortStatus: id("sortStatus")
       };
 
       this._styleState = { ...DEFAULT_STYLE };
       this._configObj = {};
       this._tableRules = [];
       this._rowGroups = {};
+      this._sortLevels = [];
+      this._columnValues = {};
       this._availableColumns = []; // [{ id, label, type: "dimension" | "measure" }]
       this._selectedColId = "";
       this._isSyncing = false;
@@ -941,6 +969,8 @@
       this._renderTableRules();
       this._bindRowGroupControls();
       this._renderRowGroups();
+      this._bindSortControls();
+      this._renderSortLevels();
     }
 
     _bindGlobalControls() {
@@ -1990,6 +2020,155 @@
       return card;
     }
 
+    // ------------------------------------------------------------------
+    // Sorting
+    //   sortLevels = [{ field, dir:"asc"|"desc", target?:"groups", order?:[...], enabled? }]
+    // ------------------------------------------------------------------
+    _bindSortControls() {
+      const e = this._el;
+      e.btnAddSortLevel.addEventListener("click", () => {
+        const first = this._getMergedColumns()[0];
+        this._sortLevels.push({ field: first ? first.id : "", dir: "asc" });
+        this._renderSortLevels();
+        this._commitSortLevels();
+      });
+      e.applySortBtn.addEventListener("click", () => {
+        try {
+          const parsed = JSON.parse(e.sortLevelsJson.value || "[]");
+          if (!Array.isArray(parsed)) throw new Error("Root must be a JSON array");
+          this._sortLevels = parsed.filter((x) => x && typeof x === "object");
+          this._renderSortLevels();
+          e.sortStatus.textContent = "Applied";
+          e.sortStatus.className = "status ok";
+          this._emitProperties({ sortLevels: JSON.stringify(this._sortLevels) });
+        } catch (_err) {
+          e.sortStatus.textContent = "Invalid JSON";
+          e.sortStatus.className = "status err";
+        }
+      });
+    }
+
+    _commitSortLevels() {
+      this._el.sortLevelsJson.value = JSON.stringify(this._sortLevels, null, 2);
+      this._el.sortStatus.textContent = "Synced";
+      this._el.sortStatus.className = "status ok";
+      this._emitProperties({ sortLevels: JSON.stringify(this._sortLevels) });
+    }
+
+    _renderSortLevels() {
+      const e = this._el;
+      e.sortLevelsJson.value = JSON.stringify(this._sortLevels, null, 2);
+      const list = e.sortLevelsList;
+      list.innerHTML = "";
+      if (!this._sortLevels.length) {
+        list.appendChild(h("div", { class: "muted", style: "margin-bottom:8px;", text: "No sorting yet: rows stay in the order SAC sends them." }));
+      }
+      this._sortLevels.forEach((lv, idx) => list.appendChild(this._buildSortCard(lv, idx)));
+    }
+
+    _buildSortCard(lv, idx) {
+      const levels = this._sortLevels;
+      const cols = this._getMergedColumns();
+      const colMeta = cols.find((c) => c.id === lv.field);
+      const isDim = colMeta ? colMeta.type === "dimension" : false;
+      const commit = () => this._commitSortLevels();
+      const rerender = () => { this._renderSortLevels(); this._commitSortLevels(); };
+
+      const card = h("div", { class: "trule-card" + (lv.enabled === false ? " off" : "") });
+      const enabledChk = h("input", { type: "checkbox", checked: lv.enabled !== false, title: "Level on/off" });
+      const upBtn = h("button", { type: "button", class: "mini-btn", title: "Move up", text: "↑", disabled: idx === 0 });
+      const downBtn = h("button", { type: "button", class: "mini-btn", title: "Move down", text: "↓", disabled: idx === levels.length - 1 });
+      const delBtn = h("button", { type: "button", class: "mini-btn del", title: "Remove level", text: "×" });
+      const label = colMeta ? colMeta.label : lv.field || "(choose a field)";
+      const title = h("div", { class: "trule-title", text: `${idx + 1}. ${label} ${lv.dir === "desc" ? "↓" : "↑"}` });
+      card.appendChild(h("div", { class: "trule-head" }, [enabledChk, title, upBtn, downBtn, delBtn]));
+      const body = h("div", { class: "trule-body" });
+      card.appendChild(body);
+
+      body.appendChild(h("div", { class: "trule-label", text: "Sort by" }));
+      const fieldSel = h("select");
+      if (lv.field && !colMeta) fieldSel.appendChild(option(lv.field, lv.field)); // unknown id stays visible
+      cols.forEach((c) => fieldSel.appendChild(option(c.id, `${c.label === c.id ? c.id : `${c.label} (${c.id})`} · ${c.type}`)));
+      fieldSel.value = lv.field || "";
+      fieldSel.addEventListener("change", () => {
+        lv.field = fieldSel.value;
+        const m = cols.find((c) => c.id === lv.field);
+        if (!m || m.type !== "dimension") delete lv.order;
+        rerender();
+      });
+      body.appendChild(h("div", { class: "trule-row" }, [fieldSel]));
+
+      body.appendChild(h("div", { class: "trule-label", text: "Direction" }));
+      const dirSel = h("select");
+      dirSel.appendChild(option("asc", isDim ? "Ascending (A → Z, or your custom order)" : "Ascending (low → high)"));
+      dirSel.appendChild(option("desc", isDim ? "Descending (Z → A, or your order reversed)" : "Descending (high → low)"));
+      dirSel.value = lv.dir === "desc" ? "desc" : "asc";
+      dirSel.addEventListener("change", () => {
+        lv.dir = dirSel.value;
+        title.textContent = `${idx + 1}. ${label} ${lv.dir === "desc" ? "↓" : "↑"}`;
+        commit();
+      });
+      body.appendChild(h("div", { class: "trule-row" }, [dirSel]));
+
+      body.appendChild(h("div", { class: "trule-label", text: "When row groups are on, this level sorts" }));
+      const targetSel = h("select");
+      targetSel.appendChild(option("rows", "The rows inside each group"));
+      targetSel.appendChild(option("groups", "The groups themselves (by subtotal)"));
+      targetSel.value = lv.target === "groups" ? "groups" : "rows";
+      targetSel.addEventListener("change", () => {
+        if (targetSel.value === "groups") lv.target = "groups";
+        else delete lv.target;
+        commit();
+      });
+      body.appendChild(h("div", { class: "trule-row" }, [targetSel]));
+
+      if (isDim) {
+        body.appendChild(h("div", { class: "trule-label", text: "Custom order (one value per line, blank = normal A–Z)" }));
+        const ta = h("textarea", { spellcheck: "false", rows: "4", style: "min-height:72px;width:100%;box-sizing:border-box;", placeholder: "Pass\nReview\nFail" });
+        ta.value = Array.isArray(lv.order) ? lv.order.join("\n") : "";
+        ta.addEventListener("input", () => {
+          const vals = ta.value.split("\n").map((v) => v.trim()).filter((v) => v !== "");
+          if (vals.length) lv.order = vals;
+          else delete lv.order;
+          commit();
+        });
+        const fill = h("button", { type: "button", class: "btn", text: "Fill from data" });
+        const msg = h("span", { class: "status", text: "" });
+        fill.addEventListener("click", () => {
+          const vals = this._columnValues[lv.field];
+          if (!Array.isArray(vals) || !vals.length) {
+            msg.textContent = "No values available";
+            msg.className = "status err";
+            return;
+          }
+          lv.order = vals.slice();
+          ta.value = lv.order.join("\n");
+          msg.textContent = `${vals.length} values`;
+          msg.className = "status ok";
+          commit();
+        });
+        body.appendChild(h("div", { class: "trule-row" }, [ta]));
+        body.appendChild(h("div", { class: "btn-row" }, [fill, msg]));
+      }
+
+      enabledChk.addEventListener("change", () => {
+        lv.enabled = enabledChk.checked;
+        card.classList.toggle("off", !enabledChk.checked);
+        commit();
+      });
+      const move = (delta) => {
+        const to = idx + delta;
+        if (to < 0 || to >= levels.length) return;
+        const [item] = levels.splice(idx, 1);
+        levels.splice(to, 0, item);
+        rerender();
+      };
+      upBtn.addEventListener("click", () => move(-1));
+      downBtn.addEventListener("click", () => move(1));
+      delBtn.addEventListener("click", () => { levels.splice(idx, 1); rerender(); });
+      return card;
+    }
+
     _syncJsonTextarea() {
       this._el.columnConfig.value = JSON.stringify(this._configObj, null, 2);
       this._el.configStatus.textContent = "Synced";
@@ -2042,6 +2221,7 @@
       this._loadSelectedColumnIntoUI();
       this._renderTableRules();
       this._renderRowGroups();
+      this._renderSortLevels();
     }
     get availableColumns() {
       return this._availableColumns;
@@ -2131,7 +2311,8 @@
       if (!changed || typeof changed !== "object") return;
       const keys = [
         "columnList", "pageSize", "totalsPosition", "showSearch", "showExport",
-        "stripedRows", "tableStyle", "columnConfig", "tableRules", "rowGroups"
+        "stripedRows", "tableStyle", "columnConfig", "tableRules", "rowGroups",
+        "sortLevels", "columnValues"
       ];
       keys.forEach((key) => {
         if (!(key in changed) || changed[key] === undefined) return;
@@ -2158,6 +2339,21 @@
     }
     get columnList() {
       return JSON.stringify(this._availableColumns);
+    }
+
+    set sortLevels(v) {
+      const arr = safeParseArr(v);
+      this._sortLevels = arr.filter((x) => x && typeof x === "object");
+      this._renderSortLevels();
+    }
+    get sortLevels() {
+      return JSON.stringify(this._sortLevels);
+    }
+    set columnValues(v) {
+      this._columnValues = safeParseObj(v);
+    }
+    get columnValues() {
+      return JSON.stringify(this._columnValues);
     }
 
     set rowGroups(v) {

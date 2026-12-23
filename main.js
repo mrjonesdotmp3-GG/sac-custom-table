@@ -667,6 +667,90 @@
     return { enabled: true, groupKey: resolved, detail, subtotalLabel, subtotalStyle, calcRows, notices };
   }
 
+  // ---------------------------------------------------------------------------
+  // Sorting (the `sortLevels` property)
+  //   [{ field, dir:"asc"|"desc", order?:["Pass","Review","Fail"], target?:"rows"|"groups",
+  //      enabled? }]
+  // Levels apply in order (the first is the main sort, later ones break ties).
+  // A dimension level can carry a custom order; values not in the list go after the listed ones.
+  // Blanks always go last. With row groups on, target "rows" sorts the detail rows inside each
+  // group and target "groups" re-orders the groups (by their subtotal for a measure, or by the
+  // group name when the level's field is the group-by dimension).
+  // ---------------------------------------------------------------------------
+  function compileSortLevels(raw, idToField, fieldKinds, groupKey) {
+    const notices = [];
+    const rowLevels = [];
+    const groupLevels = [];
+    (Array.isArray(raw) ? raw : []).forEach((lv, i) => {
+      if (!isPlainObject(lv) || lv.enabled === false) return;
+      const ref = lv.field == null ? "" : String(lv.field);
+      const field = idToField[ref] || ref;
+      const tag = ref ? `"${ref}"` : `#${i + 1}`;
+      if (!fieldKinds[field]) {
+        notices.push(`Sorting: ${tag} is not a column in this table.`);
+        return;
+      }
+      const kind = fieldKinds[field];
+      let orderIdx = null;
+      if (kind === "text" && Array.isArray(lv.order) && lv.order.length) {
+        orderIdx = new Map();
+        lv.order.forEach((v, n) => {
+          const key = normText(v);
+          if (!orderIdx.has(key)) orderIdx.set(key, n);
+        });
+      }
+      const level = { field, kind, desc: lv.dir === "desc", orderIdx };
+      if (groupKey && lv.target === "groups") {
+        if (kind === "text" && field !== groupKey) {
+          notices.push(`Sorting: ${tag} can only order the groups if it is the group-by field.`);
+          return;
+        }
+        groupLevels.push(level);
+      } else {
+        rowLevels.push(level);
+      }
+    });
+    notices.forEach((n) => console.warn(`[sac-custom-table] ${n}`));
+    return { rowLevels, groupLevels, notices };
+  }
+
+  function compareForSort(a, b, level) {
+    const blank = (v) => v == null || v === "" || (typeof v === "number" && !Number.isFinite(v));
+    const aBlank = blank(a);
+    const bBlank = blank(b);
+    if (aBlank || bBlank) return aBlank === bBlank ? 0 : aBlank ? 1 : -1; // blanks last either way
+    let r;
+    if (level.kind === "number") {
+      r = Number(a) - Number(b);
+    } else {
+      const sa = String(a);
+      const sb = String(b);
+      if (level.orderIdx) {
+        const ia = level.orderIdx.get(normText(sa));
+        const ib = level.orderIdx.get(normText(sb));
+        if (ia != null && ib != null) r = ia - ib;
+        else if (ia != null) r = -1;
+        else if (ib != null) r = 1;
+        else r = sa.localeCompare(sb, undefined, { numeric: true, sensitivity: "base" });
+      } else {
+        r = sa.localeCompare(sb, undefined, { numeric: true, sensitivity: "base" });
+      }
+    }
+    return level.desc ? -r : r;
+  }
+
+  /** getValue(item, field) -> value. Returns a comparator, or null if there are no levels. */
+  function makeSortComparator(levels, getValue) {
+    if (!levels || !levels.length) return null;
+    return (x, y) => {
+      for (let i = 0; i < levels.length; i++) {
+        const c = compareForSort(getValue(x, levels[i].field), getValue(y, levels[i].field), levels[i]);
+        if (c) return c;
+      }
+      return 0;
+    };
+  }
+
   /**
    * Turn detail rows into display rows: [detail rows...] + a subtotal row per group,
    * with calculated rows placed after their anchor (or at the end).
@@ -689,6 +773,12 @@
 
     const knownGroups = spec.knownGroups || new Set(groups.keys());
 
+    // Sorting: detail rows inside each group, then the order of the groups themselves
+    if (spec.rowSortLevels && spec.rowSortLevels.length) {
+      const rowCmp = makeSortComparator(spec.rowSortLevels, (r, f) => r[f]);
+      groups.forEach((g) => g.rows.sort(rowCmp));
+    }
+
     const totals = new Map(); // normalized label -> { measureKey: number|null }
     groups.forEach((g, k) => {
       const t = {};
@@ -697,6 +787,14 @@
       });
       totals.set(k, t);
     });
+
+    let orderedGroups = Array.from(groups.entries()); // [[key, group], ...]
+    if (spec.groupSortLevels && spec.groupSortLevels.length) {
+      const groupCmp = makeSortComparator(spec.groupSortLevels, (entry, f) =>
+        f === spec.groupKey ? entry[1].label : totals.get(entry[0])[f]
+      );
+      orderedGroups = orderedGroups.sort(groupCmp);
+    }
 
     const blankDims = {};
     spec.dimKeys.forEach((dk) => (blankDims[dk] = ""));
@@ -772,7 +870,7 @@
     };
 
     let n = 0;
-    groups.forEach((g, k) => {
+    orderedGroups.forEach(([k, g]) => {
       if (spec.detail !== "hide") g.rows.forEach((r) => out.push(r));
       out.push(
         makeRow(
@@ -1503,7 +1601,9 @@
         columnConfig: "{}",
         tableRules: "[]",
         rowGroups: "{}",
-        columnList: "[]"
+        sortLevels: "[]",
+        columnList: "[]",
+        columnValues: "{}"
       };
 
       this._searchInput.addEventListener("input", () => this._applySearch());
@@ -1524,7 +1624,8 @@
       const configChanged =
         "columnConfig" in changedProperties ||
         "tableRules" in changedProperties ||
-        "rowGroups" in changedProperties;
+        "rowGroups" in changedProperties ||
+        "sortLevels" in changedProperties;
       const totalsChanged = "totalsPosition" in changedProperties;
       const negativeStyleChanged =
         "tableStyle" in changedProperties &&
@@ -2088,6 +2189,13 @@
         dimFeedKeys
       );
       const notices = [...groupingCfg.notices];
+      const sortCfg = compileSortLevels(
+        safeJsonParseArray(this._props.sortLevels, [], "sortLevels"),
+        idToField,
+        fieldKinds,
+        groupingCfg.enabled ? groupingCfg.groupKey : null
+      );
+      notices.push(...sortCfg.notices);
       const aggByKey = {};
       measFeedKeys.forEach((key) => {
         const info = measMeta[key] || {};
@@ -2097,6 +2205,11 @@
 
       let displayRows = rows;
       let grouping = null;
+      if (!groupingCfg.enabled) {
+        // No grouping: every level sorts the detail rows. (Header clicks still re-sort afterwards.)
+        const cmp = makeSortComparator(sortCfg.rowLevels, (r, f) => r[f]);
+        if (cmp) rows.sort(cmp);
+      }
       if (groupingCfg.enabled) {
         const spec = {
           groupKey: groupingCfg.groupKey,
@@ -2106,7 +2219,9 @@
           detail: groupingCfg.detail,
           subtotalLabel: groupingCfg.subtotalLabel,
           subtotalStyle: groupingCfg.subtotalStyle,
-          calcRows: groupingCfg.calcRows
+          calcRows: groupingCfg.calcRows,
+          rowSortLevels: sortCfg.rowLevels,
+          groupSortLevels: sortCfg.groupLevels
         };
         const built = buildGroupedRows(rows, spec);
         displayRows = built.rows;
@@ -2357,12 +2472,31 @@
           const info = measMeta[key] || {};
           list.push({ id: info.id || key, label: info.label || info.description || info.id || key, type: "measure" });
         });
+        // Distinct values of each dimension (in order of appearance), so the panel can offer
+        // "fill custom order from data". Capped so a huge dimension can't bloat the property.
+        const values = {};
+        dimKeys.forEach((key) => {
+          const info = dimMeta[key] || {};
+          const seen = new Set();
+          for (const row of (binding && binding.data) || []) {
+            const cell = row[key];
+            const v = cell ? cell.label ?? cell.id ?? "" : "";
+            if (v !== "" && !seen.has(v)) {
+              seen.add(v);
+              if (seen.size > 200) break;
+            }
+          }
+          if (seen.size <= 200) values[info.id || key] = Array.from(seen);
+        });
         const next = JSON.stringify(list);
-        if (next === this._props.columnList) return;
-        this._props = { ...this._props, columnList: next };
+        const nextValues = JSON.stringify(values);
+        if (next === this._props.columnList && nextValues === this._props.columnValues) return;
+        this._props = { ...this._props, columnList: next, columnValues: nextValues };
         console.info("[sac-custom-table] publishing column list to the Styling panel:", next);
         this.dispatchEvent(
-          new CustomEvent("propertiesChanged", { detail: { properties: { columnList: next } } })
+          new CustomEvent("propertiesChanged", {
+            detail: { properties: { columnList: next, columnValues: nextValues } }
+          })
         );
       } catch (err) {
         console.warn("[sac-custom-table] Could not publish the column list for the Styling panel.", err);

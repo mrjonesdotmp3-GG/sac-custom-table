@@ -72,6 +72,16 @@
       "description": "JSON array of table-wide conditional rules. Each rule checks a dimension or measure (against a value or another column) and colors a cell, chosen columns, or the whole row. First matching rule wins per cell.",
       "default": "[]"
     },
+    "sortLevels": {
+      "type": "string",
+      "description": "JSON array of sort levels. Each has a field, a direction (asc/desc), an optional custom order of values for a dimension, and (with row groups on) whether it sorts rows inside groups or the groups themselves.",
+      "default": "[]"
+    },
+    "columnValues": {
+      "type": "string",
+      "description": "Internal: distinct values of the bound dimensions, written by the table for the Styling panel. Do not edit.",
+      "default": "{}"
+    },
     "columnList": {
       "type": "string",
       "description": "Internal: the bound dimensions and measures, written by the table so the Styling panel can list them. Do not edit.",
