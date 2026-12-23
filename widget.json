@@ -11,14 +11,14 @@
     {
       "kind": "main",
       "tag": "sac-custom-table",
-      "url": "https://REPLACE-WITH-YOUR-HOST/main.js",
+      "url": "https://mrjonesdotmp3-gg.github.io/sac-custom-table/main.js",
       "integrity": "",
       "ignoreIntegrity": true
     },
     {
       "kind": "styling",
       "tag": "sac-custom-table-styling",
-      "url": "https://REPLACE-WITH-YOUR-HOST/styling.js",
+      "url": "https://mrjonesdotmp3-gg.github.io/sac-custom-table/styling.js",
       "integrity": "",
       "ignoreIntegrity": true
     }
