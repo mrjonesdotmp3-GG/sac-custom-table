@@ -1502,7 +1502,8 @@
         tableStyle: "{}",
         columnConfig: "{}",
         tableRules: "[]",
-        rowGroups: "{}"
+        rowGroups: "{}",
+        columnList: "[]"
       };
 
       this._searchInput.addEventListener("input", () => this._applySearch());
@@ -2333,6 +2334,40 @@
       return this._stylesReadyPromise;
     }
 
+    /**
+     * Tell the Styling panel which dimensions/measures are bound, so its dropdowns can
+     * list them. The panel is a separate component and can't see this table's data
+     * binding, so the list travels through the hidden `columnList` property.
+     * Only fires when the list actually changed (no update loop).
+     */
+    _publishColumnList(binding) {
+      try {
+        const metadata = (binding && binding.metadata) || {};
+        const feeds = metadata.feeds || {};
+        const dimKeys = (feeds.dimensions && feeds.dimensions.values) || [];
+        const measKeys = (feeds.measures && feeds.measures.values) || [];
+        const dimMeta = metadata.dimensions || {};
+        const measMeta = metadata.mainStructureMembers || {};
+        const list = [];
+        dimKeys.forEach((key) => {
+          const info = dimMeta[key] || {};
+          list.push({ id: info.id || key, label: info.description || info.label || info.id || key, type: "dimension" });
+        });
+        measKeys.forEach((key) => {
+          const info = measMeta[key] || {};
+          list.push({ id: info.id || key, label: info.label || info.description || info.id || key, type: "measure" });
+        });
+        const next = JSON.stringify(list);
+        if (next === this._props.columnList) return;
+        this._props = { ...this._props, columnList: next };
+        this.dispatchEvent(
+          new CustomEvent("propertiesChanged", { detail: { properties: { columnList: next } } })
+        );
+      } catch (err) {
+        console.warn("[sac-custom-table] Could not publish the column list for the Styling panel.", err);
+      }
+    }
+
     async _renderTable() {
       const binding = this.myDataBinding;
 
@@ -2355,6 +2390,7 @@
           ensureTabulatorLoaded(),
           this._ensureStylesLoaded()
         ]);
+        this._publishColumnList(binding);
         const { columns, rows, grouping, notices, colMeta } = this._transformData(binding);
         this._columnFields = columns.map((c) => c.field);
         this._colMeta = colMeta;

@@ -72,6 +72,11 @@
       "description": "JSON array of table-wide conditional rules. Each rule checks a dimension or measure (against a value or another column) and colors a cell, chosen columns, or the whole row. First matching rule wins per cell.",
       "default": "[]"
     },
+    "columnList": {
+      "type": "string",
+      "description": "Internal: the bound dimensions and measures, written by the table so the Styling panel can list them. Do not edit.",
+      "default": "[]"
+    },
     "rowGroups": {
       "type": "string",
       "description": "JSON object that groups rows by a dimension (e.g. account group), adds a subtotal row per group, and defines calculated rows built from formulas over those group totals (e.g. [Gross Sales] - [Sales Costs]).",

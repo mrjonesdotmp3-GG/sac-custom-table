@@ -2119,6 +2119,20 @@
       return JSON.stringify(this._tableRules);
     }
 
+    // Filled in by the table itself (SAC can't pass its data binding to this panel)
+    set columnList(v) {
+      let arr = [];
+      try {
+        arr = typeof v === "string" ? JSON.parse(v || "[]") : v;
+      } catch (_e) {
+        arr = [];
+      }
+      this.availableColumns = Array.isArray(arr) ? arr : [];
+    }
+    get columnList() {
+      return JSON.stringify(this._availableColumns);
+    }
+
     set rowGroups(v) {
       this._rowGroups = safeParseObj(v);
       this._renderRowGroups();
