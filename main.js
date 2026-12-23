@@ -16,8 +16,20 @@
  */
 (function () {
   const TABULATOR_VERSION = "6.3.1";
-  const TABULATOR_CSS_URL = `https://unpkg.com/tabulator-tables@${TABULATOR_VERSION}/dist/css/tabulator_simple.min.css`;
-  const TABULATOR_JS_URL = `https://unpkg.com/tabulator-tables@${TABULATOR_VERSION}/dist/js/tabulator.min.js`;
+  // Tabulator is bundled in the repo's vendor/ folder, so the widget needs only ONE host.
+  // The folder is found from the address this script was loaded from; the fallback is the
+  // GitHub Pages address, for the rare case where that can't be detected.
+  const ASSET_BASE = (() => {
+    try {
+      const src = document.currentScript && document.currentScript.src;
+      if (src) return src.slice(0, src.lastIndexOf("/") + 1);
+    } catch (_e) {
+      /* fall through to the default */
+    }
+    return "https://mrjonesdotmp3-gg.github.io/sac-custom-table/";
+  })();
+  const TABULATOR_CSS_URL = `${ASSET_BASE}vendor/tabulator_simple.min.css`;
+  const TABULATOR_JS_URL = `${ASSET_BASE}vendor/tabulator.min.js`;
 
   const DEFAULT_TABLE_STYLE = {
     fontFamily: '"72", "Segoe UI", Arial, sans-serif',
@@ -1454,7 +1466,7 @@
         script.src = TABULATOR_JS_URL;
         script.async = true;
         script.onload = () => resolve(window.Tabulator);
-        script.onerror = () => reject(new Error("Failed to load Tabulator from CDN."));
+        script.onerror = () => reject(new Error("Failed to load Tabulator from the vendor folder."));
         document.head.appendChild(script);
       });
     }
