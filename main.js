@@ -2360,6 +2360,7 @@
         const next = JSON.stringify(list);
         if (next === this._props.columnList) return;
         this._props = { ...this._props, columnList: next };
+        console.info("[sac-custom-table] publishing column list to the Styling panel:", next);
         this.dispatchEvent(
           new CustomEvent("propertiesChanged", { detail: { properties: { columnList: next } } })
         );

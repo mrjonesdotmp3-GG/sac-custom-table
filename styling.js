@@ -2119,6 +2119,33 @@
       return JSON.stringify(this._tableRules);
     }
 
+    // SAC hands a styling panel its saved values through these two hooks (the preview page
+    // uses the plain setters below instead). Both routes end up in the same setters.
+    onCustomWidgetBeforeUpdate(changedProperties) {
+      this._applyIncoming(changedProperties);
+    }
+    onCustomWidgetAfterUpdate(changedProperties) {
+      this._applyIncoming(changedProperties);
+    }
+    _applyIncoming(changed) {
+      if (!changed || typeof changed !== "object") return;
+      const keys = [
+        "columnList", "pageSize", "totalsPosition", "showSearch", "showExport",
+        "stripedRows", "tableStyle", "columnConfig", "tableRules", "rowGroups"
+      ];
+      keys.forEach((key) => {
+        if (!(key in changed) || changed[key] === undefined) return;
+        const incoming = changed[key];
+        // Skip echoes of what this panel just sent, so typing isn't interrupted by a re-render.
+        if (typeof incoming === "string" && incoming === this[key]) return;
+        if (typeof incoming !== "string" && incoming === this[key]) return;
+        if (key === "columnList") {
+          console.info("[sac-custom-table styling] received column list from the table:", incoming);
+        }
+        this[key] = incoming;
+      });
+    }
+
     // Filled in by the table itself (SAC can't pass its data binding to this panel)
     set columnList(v) {
       let arr = [];
