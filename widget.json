@@ -105,16 +105,6 @@
         }
       ],
       "body": "this.totalsPosition = position;"
-    },
-    "exportCsv": {
-      "description": "Trigger a CSV download of the current table data.",
-      "parameters": [],
-      "body": "if (typeof this.triggerExportCsv === 'function') { this.triggerExportCsv(); }"
-    },
-    "exportExcel": {
-      "description": "Trigger an Excel (.xlsx) download of the current table, keeping colors and number formats.",
-      "parameters": [],
-      "body": "if (typeof this.triggerExportXlsx === 'function') { this.triggerExportXlsx(); }"
     }
   },
   "events": {
