@@ -108,11 +108,13 @@
     },
     "exportCsv": {
       "description": "Trigger a CSV download of the current table data.",
-      "body": "this.triggerExportCsv();"
+      "parameters": [],
+      "body": "if (typeof this.triggerExportCsv === 'function') { this.triggerExportCsv(); }"
     },
     "exportExcel": {
       "description": "Trigger an Excel (.xlsx) download of the current table, keeping colors and number formats.",
-      "body": "this.triggerExportXlsx();"
+      "parameters": [],
+      "body": "if (typeof this.triggerExportXlsx === 'function') { this.triggerExportXlsx(); }"
     }
   },
   "events": {
