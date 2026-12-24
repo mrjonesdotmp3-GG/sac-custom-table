@@ -625,6 +625,21 @@
       return { enabled: false, notices };
     }
 
+    // Extra nesting levels below the main group-by field ("Region, then Country, then ...").
+    const subLevelKeys = [];
+    (Array.isArray(raw.subLevels) ? raw.subLevels : []).forEach((subRef) => {
+      const key = idToField[String(subRef)] || String(subRef);
+      if (!dimFeedKeys.includes(key)) {
+        notices.push(`Row groups: sub-level "${subRef}" is not a dimension in this table.`);
+      } else if (key === resolved || subLevelKeys.includes(key)) {
+        notices.push(`Row groups: "${subRef}" is already used as a level.`);
+      } else {
+        subLevelKeys.push(key);
+      }
+    });
+    const tree = subLevelKeys.length > 0 || raw.expandable === true;
+    const startOpen = Math.max(0, Math.floor(Number(raw.startOpen) || 0));
+
     const detail = raw.detail === "hide" ? "hide" : "show";
     const subtotalLabel =
       typeof raw.subtotalLabel === "string" && raw.subtotalLabel.trim()
@@ -664,7 +679,18 @@
     });
 
     notices.forEach((n) => console.warn(`[sac-custom-table] ${n}`));
-    return { enabled: true, groupKey: resolved, detail, subtotalLabel, subtotalStyle, calcRows, notices };
+    return {
+      enabled: true,
+      groupKey: resolved,
+      subLevelKeys,
+      tree,
+      startOpen,
+      detail,
+      subtotalLabel,
+      subtotalStyle,
+      calcRows,
+      notices
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -677,7 +703,8 @@
   // group and target "groups" re-orders the groups (by their subtotal for a measure, or by the
   // group name when the level's field is the group-by dimension).
   // ---------------------------------------------------------------------------
-  function compileSortLevels(raw, idToField, fieldKinds, groupKey) {
+  function compileSortLevels(raw, idToField, fieldKinds, groupKey, levelKeys) {
+    const groupKeys = levelKeys && levelKeys.length ? levelKeys : groupKey ? [groupKey] : [];
     const notices = [];
     const rowLevels = [];
     const groupLevels = [];
@@ -701,7 +728,7 @@
       }
       const level = { field, kind, desc: lv.dir === "desc", orderIdx };
       if (groupKey && lv.target === "groups") {
-        if (kind === "text" && field !== groupKey) {
+        if (kind === "text" && !groupKeys.includes(field)) {
           notices.push(`Sorting: ${tag} can only order the groups if it is the group-by field.`);
           return;
         }
@@ -788,13 +815,27 @@
       totals.set(k, t);
     });
 
-    let orderedGroups = Array.from(groups.entries()); // [[key, group], ...]
-    if (spec.groupSortLevels && spec.groupSortLevels.length) {
-      const groupCmp = makeSortComparator(spec.groupSortLevels, (entry, f) =>
-        f === spec.groupKey ? entry[1].label : totals.get(entry[0])[f]
-      );
-      orderedGroups = orderedGroups.sort(groupCmp);
-    }
+    const levelKeys = [spec.groupKey, ...(spec.subLevelKeys || [])];
+    const tree = Boolean(spec.tree);
+    const totalsOf = (rowsIn) => {
+      const t = {};
+      spec.measKeys.forEach((mk) => {
+        t[mk] = aggregateValues(rowsIn.map((r) => r[mk]), spec.aggByKey[mk] || "sum");
+      });
+      return t;
+    };
+    // Order a list of [key, {label, rows, totals}] entries that all sit on one level.
+    const orderEntries = (entries, levelKey) => {
+      if (!spec.groupSortLevels || !spec.groupSortLevels.length) return entries;
+      const cmp = makeSortComparator(spec.groupSortLevels, (entry, f) => {
+        if (f === levelKey) return entry[1].label;
+        if (levelKeys.includes(f)) return null; // a different level's name: no value here
+        return entry[1].totals[f];
+      });
+      return entries.sort(cmp);
+    };
+    groups.forEach((g, k) => (g.totals = totals.get(k)));
+    let orderedGroups = orderEntries(Array.from(groups.entries()), spec.groupKey); // [[key, group], ...]
 
     const blankDims = {};
     spec.dimKeys.forEach((dk) => (blankDims[dk] = ""));
@@ -859,45 +900,92 @@
     });
 
     const out = [];
+    const nodes = []; // tree mode only: every row with its place in the tree
+    const calcMeta = { parentId: null, depth: 0, isParent: false, id: null };
+    const emitRow = (row, meta) => {
+      out.push(row);
+      if (tree) nodes.push({ row, ...meta });
+    };
     const emitted = new Set();
     const emitAfter = (key) => {
       (afterMap.get(key) || []).forEach((r) => {
         if (emitted.has(r)) return;
         emitted.add(r);
-        out.push(r);
+        emitRow(r, calcMeta);
         emitAfter(normText(r._calcLabel));
       });
     };
 
+    // Tree mode: a parent row (with that level's totals) comes BEFORE its children.
+    let nodeCount = 0;
+    const emitNode = (level, label, rowsIn, path, parentId, totalsIn) => {
+      const lastLevel = level >= levelKeys.length - 1;
+      const hasChildren = !lastLevel || (spec.detail !== "hide" && rowsIn.length > 0);
+      const parent = makeRow("subtotal", `__node_${nodeCount++}`, label, totalsIn, {
+        _group: label,
+        _style: spec.subtotalStyle,
+        _depth: level,
+        _nodeId: path,
+        _levelKey: levelKeys[level],
+        _hasChildren: hasChildren
+      });
+      if (level > 0) {
+        parent[spec.groupKey] = "";
+        parent[levelKeys[level]] = label;
+      }
+      emitRow(parent, { parentId, depth: level, isParent: true, id: path });
+      if (!lastLevel) {
+        const childKey = levelKeys[level + 1];
+        const buckets = new Map();
+        rowsIn.forEach((r) => {
+          const raw = String(r[childKey] ?? "").trim();
+          const lab = raw === "" ? "(blank)" : raw;
+          const ck = normText(lab);
+          if (!buckets.has(ck)) buckets.set(ck, { label: lab, rows: [] });
+          buckets.get(ck).rows.push(r);
+        });
+        buckets.forEach((b) => (b.totals = totalsOf(b.rows)));
+        orderEntries(Array.from(buckets.entries()), childKey).forEach(([ck, b]) =>
+          emitNode(level + 1, b.label, b.rows, `${path}\u0001${ck}`, path, b.totals)
+        );
+      } else if (spec.detail !== "hide") {
+        rowsIn.forEach((r) => emitRow(r, { parentId: path, depth: level + 1, isParent: false, id: null }));
+      }
+    };
+
     let n = 0;
     orderedGroups.forEach(([k, g]) => {
-      if (spec.detail !== "hide") g.rows.forEach((r) => out.push(r));
-      out.push(
-        makeRow(
-          "subtotal",
-          `__sub_${n++}`,
-          spec.subtotalLabel.split("{group}").join(g.label),
-          totals.get(k),
-          { _group: g.label, _style: spec.subtotalStyle }
-        )
-      );
+      if (tree) {
+        emitNode(0, g.label, g.rows, k, null, totals.get(k));
+      } else {
+        if (spec.detail !== "hide") g.rows.forEach((r) => out.push(r));
+        out.push(
+          makeRow(
+            "subtotal",
+            `__sub_${n++}`,
+            spec.subtotalLabel.split("{group}").join(g.label),
+            totals.get(k),
+            { _group: g.label, _style: spec.subtotalStyle }
+          )
+        );
+      }
       emitAfter(k);
     });
     tail.forEach((r) => {
       if (emitted.has(r)) return;
       emitted.add(r);
-      out.push(r);
+      emitRow(r, calcMeta);
       emitAfter(normText(r._calcLabel));
     });
     // Anything left over (e.g. two rows anchored to each other) still shows, at the end.
     calcOut.forEach((r) => {
       if (!emitted.has(r)) {
         emitted.add(r);
-        out.push(r);
+        emitRow(r, calcMeta);
       }
     });
 
-    return { rows: out, notices, knownGroups };
+    return { rows: out, nodes: tree ? nodes : null, notices, knownGroups };
   }
 
   // ---------------------------------------------------------------------------
@@ -1303,6 +1391,14 @@
         color: #0a6ed1;
       }
 
+      .tree-arrow {
+        display: inline-block;
+        width: 14px;
+        cursor: pointer;
+        color: #5b738b;
+        user-select: none;
+      }
+
       .export-btn.hidden {
         display: none;
       }
@@ -1539,6 +1635,12 @@
         />
         <div class="toolbar-right">
           <span class="row-count" id="row-count">0 rows</span>
+          <button type="button" id="expand-all-btn" class="export-btn hidden" title="Open every parent row">
+            Expand all
+          </button>
+          <button type="button" id="collapse-all-btn" class="export-btn hidden" title="Close every parent row">
+            Collapse all
+          </button>
           <button type="button" id="export-xlsx-btn" class="export-btn" title="Download table as Excel, keeping colors">
             Export Excel
           </button>
@@ -1581,6 +1683,8 @@
       this._searchInput = this._shadowRoot.getElementById("search-input");
       this._exportBtn = this._shadowRoot.getElementById("export-btn");
       this._exportXlsxBtn = this._shadowRoot.getElementById("export-xlsx-btn");
+      this._expandAllBtn = this._shadowRoot.getElementById("expand-all-btn");
+      this._collapseAllBtn = this._shadowRoot.getElementById("collapse-all-btn");
       this._rowCount = this._shadowRoot.getElementById("row-count");
       this._container = this._shadowRoot.getElementById("table-container");
       this._cssLink = this._shadowRoot.getElementById("tabulator-css");
@@ -1609,6 +1713,8 @@
       this._searchInput.addEventListener("input", () => this._applySearch());
       this._exportBtn.addEventListener("click", () => this.triggerExportCsv());
       this._exportXlsxBtn.addEventListener("click", () => this.triggerExportXlsx());
+      this._expandAllBtn.addEventListener("click", () => this._setAllTreeNodes(true));
+      this._collapseAllBtn.addEventListener("click", () => this._setAllTreeNodes(false));
     }
 
     onCustomWidgetBeforeUpdate(changedProperties) {
@@ -1686,7 +1792,11 @@
         .getColumns()
         .map((c) => c.getField())
         .filter((f) => this._colMeta[f]);
-      const data = this._table.getData("active");
+      // A tree exports every row (closed parents included): Excel has no collapsed view here.
+      const data =
+        this._grouping && this._grouping.nodes
+          ? this._grouping.nodes.map((node) => node.row)
+          : this._table.getData("active");
 
       // Header row
       const headerBg = style.headerBg || DEFAULT_TABLE_STYLE.headerBg;
@@ -2193,7 +2303,8 @@
         safeJsonParseArray(this._props.sortLevels, [], "sortLevels"),
         idToField,
         fieldKinds,
-        groupingCfg.enabled ? groupingCfg.groupKey : null
+        groupingCfg.enabled ? groupingCfg.groupKey : null,
+        groupingCfg.enabled ? [groupingCfg.groupKey, ...groupingCfg.subLevelKeys] : null
       );
       notices.push(...sortCfg.notices);
       const aggByKey = {};
@@ -2221,7 +2332,9 @@
           subtotalStyle: groupingCfg.subtotalStyle,
           calcRows: groupingCfg.calcRows,
           rowSortLevels: sortCfg.rowLevels,
-          groupSortLevels: sortCfg.groupLevels
+          groupSortLevels: sortCfg.groupLevels,
+          subLevelKeys: groupingCfg.subLevelKeys,
+          tree: groupingCfg.tree
         };
         const built = buildGroupedRows(rows, spec);
         displayRows = built.rows;
@@ -2229,15 +2342,55 @@
           notices.push(n);
           console.warn(`[sac-custom-table] ${n}`);
         });
+        // Which parent rows are open. Kept on the widget so it survives searches and re-renders;
+        // reset when the grouping setup itself changes.
+        const treeSig = JSON.stringify([groupingCfg.groupKey, groupingCfg.subLevelKeys, groupingCfg.startOpen]);
+        if (!this._treeState || this._treeState.sig !== treeSig) {
+          this._treeState = { sig: treeSig, open: new Map() };
+        }
+        const openMap = this._treeState.open;
         grouping = {
           detailRows: rows,
+          tree: groupingCfg.tree,
+          startOpen: groupingCfg.startOpen,
+          nodes: built.nodes,
+          activeRows: rows, // the detail rows behind the table right now (all of them, or the search matches)
+          forceOpen: false, // true while a search is active, so matches aren't hidden in closed parents
+          isOpen: (node) => (openMap.has(node.id) ? openMap.get(node.id) : node.depth < groupingCfg.startOpen),
+          // The rows to show right now: closed parents hide everything beneath them
+          visible: () => {
+            if (!grouping.nodes) return displayRows;
+            const openParents = new Set();
+            const shown = [];
+            grouping.nodes.forEach((node) => {
+              if (node.parentId != null && !openParents.has(node.parentId)) return;
+              shown.push(node.row);
+              if (node.isParent) {
+                const open = grouping.forceOpen || grouping.isOpen(node);
+                node.row._open = open;
+                if (open) openParents.add(node.id);
+              }
+            });
+            return shown;
+          },
+          toggle: (id) => {
+            const node = (grouping.nodes || []).find((x) => x.id === id);
+            if (node) openMap.set(id, !grouping.isOpen(node));
+          },
+          setAll: (open) => (grouping.nodes || []).forEach((x) => x.isParent && openMap.set(x.id, open)),
           // Re-run with a filtered subset (search) so subtotals always match what's visible
-          rebuild: (subset) =>
-            buildGroupedRows(subset, { ...spec, knownGroups: built.knownGroups }).rows
+          rebuild: (subset) => {
+            grouping.activeRows = subset;
+            const b = buildGroupedRows(subset, { ...spec, knownGroups: built.knownGroups });
+            grouping.nodes = b.nodes;
+            return grouping.tree ? grouping.visible() : b.rows;
+          }
         };
+        if (grouping.tree) displayRows = grouping.visible();
       }
 
       // 2. Dimension columns
+      const levelKeysAll = groupingCfg.enabled ? [groupingCfg.groupKey, ...groupingCfg.subLevelKeys] : [];
       dimFeedKeys.forEach((key, idx) => {
         const info = dimMeta[key] || {};
         const colCfg = (info.id && columnConfig[info.id]) || columnConfig[key] || {};
@@ -2266,20 +2419,33 @@
         if (colCfg.width) colDef.width = Number(colCfg.width);
         if (colCfg.minWidth) colDef.minWidth = Number(colCfg.minWidth);
 
-        if (colCfg.bold || colCfg.italic || colCfg.color || tableRules.length) {
+        const isTreeLevel = Boolean(grouping && grouping.tree && levelKeysAll.includes(key));
+        if (colCfg.bold || colCfg.italic || colCfg.color || tableRules.length || isTreeLevel) {
           colDef.formatter = (cell) => {
             const el = cell.getElement();
-            const { style: state } = this._computeDimCell(key, meta, cell.getRow().getData());
+            const rowData = cell.getRow().getData();
+            const { style: state } = this._computeDimCell(key, meta, rowData);
 
             el.style.backgroundColor = state.bg || "";
             el.style.color = state.color || "";
             el.style.fontWeight = state.bold ? "700" : "";
             el.style.fontStyle = state.italic ? "italic" : "";
 
-            const text = escapeHtml(cell.getValue());
-            return state.icon
-              ? `<span class="rule-icon">${escapeHtml(state.icon)}</span> ${text}`
-              : text;
+            let text = escapeHtml(cell.getValue());
+            if (state.icon) text = `<span class="rule-icon">${escapeHtml(state.icon)}</span> ${text}`;
+            if (isTreeLevel && rowData._rowType === "subtotal" && rowData._levelKey === key) {
+              const arrow = rowData._hasChildren ? (rowData._open ? "▾" : "▸") : "";
+              return `<span class="tree-indent" style="padding-left:${(rowData._depth || 0) * 14}px"></span><span class="tree-arrow">${arrow}</span>${text}`;
+            }
+            return text;
+          };
+        }
+        if (isTreeLevel) {
+          colDef.cellClick = (_e, cell) => {
+            const rowData = cell.getRow().getData();
+            if (rowData._rowType === "subtotal" && rowData._levelKey === key && rowData._hasChildren) {
+              this._toggleTreeNode(rowData._nodeId);
+            }
           };
         }
 
@@ -2333,14 +2499,17 @@
             escapeHtml(formatNumberValue(cell.getValue(), calcFmt, tableStyle.negativeStyle));
           // With row groups on, the table also holds subtotal / calculated rows. The grand total
           // must only read the real detail rows, or everything would be counted twice.
+          // In a tree, closed parents hide their detail rows, so read them from the grouping itself.
           const calcFn = groupingCfg.enabled
             ? (values, data) =>
-                aggregateValues(
-                  Array.isArray(data)
-                    ? data.filter((d) => !d._rowType).map((d) => d[key])
-                    : values,
-                  agg
-                )
+                grouping && grouping.tree
+                  ? aggregateValues(grouping.activeRows.map((d) => d[key]), agg)
+                  : aggregateValues(
+                      Array.isArray(data)
+                        ? data.filter((d) => !d._rowType).map((d) => d[key])
+                        : values,
+                      agg
+                    )
             : agg;
 
           if (showTopCalc) {
@@ -2380,6 +2549,23 @@
       });
     }
 
+    /** Open or close one parent row of the tree. */
+    _toggleTreeNode(id) {
+      const g = this._grouping;
+      if (!g || !g.tree || !this._table) return;
+      g.toggle(id);
+      this._table.replaceData(g.visible());
+      this._updateRowCount();
+    }
+
+    _setAllTreeNodes(open) {
+      const g = this._grouping;
+      if (!g || !g.tree || !this._table) return;
+      g.setAll(open);
+      this._table.replaceData(g.visible());
+      this._updateRowCount();
+    }
+
     _applySearch() {
       if (!this._table) return;
       const term = this._searchInput.value.trim().toLowerCase();
@@ -2392,6 +2578,7 @@
           ? g.detailRows.filter((row) => this._rowMatchesSearch(row, term))
           : g.detailRows;
         g.activeCount = subset.length;
+        g.forceOpen = Boolean(term);
         this._table.replaceData(g.rebuild(subset));
         this._updateRowCount();
         return;
@@ -2407,6 +2594,9 @@
     }
 
     _updateRowCount() {
+      const showTree = Boolean(this._grouping && this._grouping.tree);
+      this._expandAllBtn.classList.toggle("hidden", !showTree);
+      this._collapseAllBtn.classList.toggle("hidden", !showTree);
       let text;
       if (!this._table) {
         text = "0 rows";

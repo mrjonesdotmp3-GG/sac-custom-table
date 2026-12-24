@@ -805,6 +805,25 @@
           <label for="rgLabel">Subtotal label</label>
           <input id="rgLabel" type="text" placeholder="{group} Total" />
         </div>
+        <div class="sub-title" style="margin-top:10px;">Drill-down levels</div>
+        <p class="muted" style="margin:0 0 8px;">
+          Add "Then by" dimensions to nest the table (e.g. Region, then Country, then Product).
+          Each parent row gets an arrow to open or close it, and its own totals. With none added,
+          the table keeps the plain subtotal layout above.
+        </p>
+        <div id="subLevelsList"></div>
+        <button type="button" class="btn" id="btnAddSubLevel">+ Add "Then by" level</button>
+        <div class="grid-2" style="margin-top:8px;">
+          <div class="field">
+            <label for="rgStartOpen">Levels open at start</label>
+            <input id="rgStartOpen" type="number" min="0" max="10" step="1" placeholder="0 = all closed" />
+          </div>
+          <div class="field">
+            <label class="checkbox-row" style="margin-top:20px;">
+              <input id="rgExpandable" type="checkbox" /> Expandable (even with one level)
+            </label>
+          </div>
+        </div>
         <div class="sub-title" style="margin-top:10px;">Calculated rows</div>
         <p class="muted" style="margin:0 0 8px;">
           Use group names or earlier calculated rows in [brackets], e.g.
@@ -941,6 +960,10 @@
         rgDetail: id("rgDetail"),
         rgLabel: id("rgLabel"),
         rgLabelWrap: id("rgLabelWrap"),
+        subLevelsList: id("subLevelsList"),
+        btnAddSubLevel: id("btnAddSubLevel"),
+        rgStartOpen: id("rgStartOpen"),
+        rgExpandable: id("rgExpandable"),
         calcRowsList: id("calcRowsList"),
         btnAddCalcRow: id("btnAddCalcRow"),
         rowGroupsJson: id("rowGroupsJson"),
@@ -1841,6 +1864,26 @@
         else delete this._rowGroups.subtotalLabel;
         this._commitRowGroups();
       });
+      e.btnAddSubLevel.addEventListener("click", () => {
+        this._rowGroups.subLevels = Array.isArray(this._rowGroups.subLevels) ? this._rowGroups.subLevels : [];
+        const used = [this._rowGroups.dimension, ...this._rowGroups.subLevels];
+        const next = this._getMergedColumns().find((c) => c.type === "dimension" && !used.includes(c.id));
+        if (!next) return; // every dimension is already a level
+        this._rowGroups.subLevels.push(next.id);
+        this._renderRowGroups();
+        this._commitRowGroups();
+      });
+      e.rgStartOpen.addEventListener("input", () => {
+        const n = Math.floor(Number(e.rgStartOpen.value));
+        if (e.rgStartOpen.value !== "" && n > 0) this._rowGroups.startOpen = n;
+        else delete this._rowGroups.startOpen;
+        this._commitRowGroups();
+      });
+      e.rgExpandable.addEventListener("change", () => {
+        if (e.rgExpandable.checked) this._rowGroups.expandable = true;
+        else delete this._rowGroups.expandable;
+        this._commitRowGroups();
+      });
       e.btnAddCalcRow.addEventListener("click", () => {
         this._rowGroups.calcRows = this._rowGroups.calcRows || [];
         this._rowGroups.calcRows.push({ label: "New row", formula: "" });
@@ -1889,6 +1932,36 @@
       e.rgLabel.value = rg.subtotalLabel || "";
       e.rgLabel.placeholder = rg.detail === "hide" ? "{group}" : "{group} Total";
       e.rowGroupsJson.value = JSON.stringify(rg, null, 2);
+
+      // Drill-down levels: one dropdown per "Then by" level
+      const subs = Array.isArray(rg.subLevels) ? rg.subLevels : [];
+      e.subLevelsList.innerHTML = "";
+      subs.forEach((val, idx) => {
+        const sel = h("select");
+        if (val && !dims.some((c) => c.id === val)) sel.appendChild(option(val, val));
+        dims.forEach((c) => sel.appendChild(option(c.id, c.label === c.id ? c.id : `${c.label} (${c.id})`)));
+        sel.value = val;
+        sel.addEventListener("change", () => {
+          subs[idx] = sel.value;
+          this._commitRowGroups();
+        });
+        const del = h("button", { type: "button", class: "mini-btn del", title: "Remove this level", text: "×" });
+        del.addEventListener("click", () => {
+          subs.splice(idx, 1);
+          if (!subs.length) delete rg.subLevels;
+          this._renderRowGroups();
+          this._commitRowGroups();
+        });
+        e.subLevelsList.appendChild(
+          h("div", { class: "trule-row", style: "margin-bottom:6px;align-items:center;" }, [
+            h("span", { class: "muted", style: "min-width:54px;", text: "Then by" }),
+            sel,
+            del
+          ])
+        );
+      });
+      e.rgStartOpen.value = Number(rg.startOpen) > 0 ? String(rg.startOpen) : "";
+      e.rgExpandable.checked = rg.expandable === true;
 
       const list = e.calcRowsList;
       list.innerHTML = "";
